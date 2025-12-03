@@ -277,7 +277,17 @@ restoreOverwrittenFilesWithOriginals().then(() => {
   app.use(i18n.init)
 
   app.use(bodyParser.urlencoded({ extended: true }))
-  /* File Upload */
+  // Enable CSRF protection when a session/secret is configured
+  try {
+    const csurf = require('csurf')
+    const cookieSessionSecret = process.env.CSRF_COOKIE_SECRET || process.env.SESSION_SECRET || ''
+    if (cookieSessionSecret && cookieSessionSecret.length > 0) {
+      app.use(csurf({ cookie: true }))
+    }
+  } catch (e) {
+    // csurf not installed or not configured - skip enabling
+  }
+   /* File Upload */
   app.post('/file-upload', uploadToMemory.single('file'), ensureFileIsPassed, metrics.observeFileUploadMetricsMiddleware(), handleZipFileUpload, checkUploadSize, checkFileType, handleXmlUpload)
   app.post('/profile/image/file', uploadToMemory.single('file'), ensureFileIsPassed, metrics.observeFileUploadMetricsMiddleware(), profileImageFileUpload())
   app.post('/profile/image/url', uploadToMemory.single('file'), profileImageUrlUpload())
@@ -370,13 +380,20 @@ restoreOverwrittenFilesWithOriginals().then(() => {
   app.post('/api/Feedbacks', verify.captchaBypassChallenge())
   /* User registration challenge verifications before finale takes over */
   app.post('/api/Users', (req: Request, res: Response, next: NextFunction) => {
-    if (req.body.email !== undefined && req.body.password !== undefined && req.body.passwordRepeat !== undefined) {
-      if (req.body.email.length !== 0 && req.body.password.length !== 0) {
-        req.body.email = req.body.email.trim()
-        req.body.password = req.body.password.trim()
-        req.body.passwordRepeat = req.body.passwordRepeat.trim()
-      } else {
-        res.status(400).send(res.__('Invalid email/password cannot be empty'))
+    if (req.body && typeof req.body === 'object') {
+      const { email, password, passwordRepeat } = req.body as any
+      if (email !== undefined && password !== undefined && passwordRepeat !== undefined) {
+        if (typeof email === 'string' && typeof password === 'string' && typeof passwordRepeat === 'string') {
+          if (email.length !== 0 && password.length !== 0) {
+            req.body.email = email.trim()
+            req.body.password = password.trim()
+            req.body.passwordRepeat = passwordRepeat.trim()
+          } else {
+            return res.status(400).send(res.__('Invalid email/password cannot be empty'))
+          }
+        } else {
+          return res.status(400).send(res.__('Invalid email/password types'))
+        }
       }
     }
     next()

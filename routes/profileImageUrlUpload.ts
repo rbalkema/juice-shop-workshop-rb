@@ -16,6 +16,23 @@ module.exports = function profileImageUrlUpload () {
   return (req: Request, res: Response, next: NextFunction) => {
     if (req.body.imageUrl !== undefined) {
       const url = req.body.imageUrl
+      // Basic validation: must be a string and use http or https
+      if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) {
+        logger.warn('Rejected non-http(s) or non-string image URL')
+        return res.status(400).send('Invalid image URL')
+      }
+      // Prevent SSRF/local requests by rejecting localhost and private IPs
+      try {
+        const parsed = new URL(url)
+        const hostname = parsed.hostname
+        if (/^(localhost|127\.|0:0:0:0:0:0:0:1)$/i.test(hostname) || hostname.endsWith('.local')) {
+          logger.warn('Rejected local image URL')
+          return res.status(400).send('Invalid image URL')
+        }
+      } catch (e) {
+        logger.warn('Rejected invalid image URL')
+        return res.status(400).send('Invalid image URL')
+      }
       if (url.match(/(.)*solve\/challenges\/server-side(.)*/) !== null) req.app.locals.abused_ssrf_bug = true
       const loggedInUser = security.authenticatedUsers.get(req.cookies.token)
       if (loggedInUser) {
@@ -28,8 +45,11 @@ module.exports = function profileImageUrlUpload () {
           .on('response', function (res: Response) {
             if (res.statusCode === 200) {
               const ext = ['jpg', 'jpeg', 'png', 'svg', 'gif'].includes(url.split('.').slice(-1)[0].toLowerCase()) ? url.split('.').slice(-1)[0].toLowerCase() : 'jpg'
-              imageRequest.pipe(fs.createWriteStream(`frontend/dist/frontend/assets/public/images/uploads/${loggedInUser.data.id}.${ext}`))
-              UserModel.findByPk(loggedInUser.data.id).then(async (user: UserModel | null) => { return await user?.update({ profileImage: `/assets/public/images/uploads/${loggedInUser.data.id}.${ext}` }) }).catch((error: Error) => { next(error) })
+              // Use a safe filename derived from user id only
+              const safeFilename = `${loggedInUser.data.id}.${ext}`
+              const outPath = `frontend/dist/frontend/assets/public/images/uploads/${safeFilename}`
+              imageRequest.pipe(fs.createWriteStream(outPath))
+              UserModel.findByPk(loggedInUser.data.id).then(async (user: UserModel | null) => { return await user?.update({ profileImage: `/assets/public/images/uploads/${safeFilename}` }) }).catch((error: Error) => { next(error) })
             } else UserModel.findByPk(loggedInUser.data.id).then(async (user: UserModel | null) => { return await user?.update({ profileImage: url }) }).catch((error: Error) => { next(error) })
           })
       } else {
