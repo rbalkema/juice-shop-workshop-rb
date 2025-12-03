@@ -7,7 +7,7 @@ import fs from 'fs'
 import crypto from 'crypto'
 import { type Request, type Response, type NextFunction } from 'express'
 import { type UserModel } from 'models/user'
-import expressJwt from 'express-jwt'
+import { expressjwt as expressJwt } from 'express-jwt'
 import jwt from 'jsonwebtoken'
 import jws from 'jws'
 import sanitizeHtmlLib from 'sanitize-html'
@@ -19,25 +19,61 @@ import * as utils from './utils'
 // @ts-expect-error FIXME no typescript definitions for z85 :(
 import * as z85 from 'z85'
 
-export const publicKey = fs ? fs.readFileSync('encryptionkeys/jwt.pub', 'utf8') : 'placeholder-public-key'
-// Replace hardcoded private key with an environment/file-backed value to avoid hardcoding secrets in source
-const loadPrivateKey = () => {
+// Securely load public key without hardcoded fallbacks
+const loadPublicKey = (): string => {
   try {
-    // prefer a file in the repo that is not checked into source control
-    const keyFromFile = fs.readFileSync('encryptionkeys/jwt.key', 'utf8')
-    if (keyFromFile && keyFromFile.length > 0) return keyFromFile
+    // Prefer a file in the repo that is not checked into source control
+    const keyFromFile = fs.readFileSync('encryptionkeys/jwt.pub', 'utf8')
+    if (keyFromFile && keyFromFile.length > 0) {
+      return keyFromFile
+    }
+    throw new Error('Public key file is empty')
   } catch (e) {
-    // ignore and try env
+    // Fallback to environment variable
+    if (process.env.JWT_PUBLIC_KEY && process.env.JWT_PUBLIC_KEY.length > 0) {
+      return process.env.JWT_PUBLIC_KEY
+    }
+    // Fail securely - do not use hardcoded fallback
+    throw new Error('FATAL: No valid JWT public key found. Please ensure encryptionkeys/jwt.pub exists or set JWT_PUBLIC_KEY environment variable.')
   }
-  if (process.env.JWT_PRIVATE_KEY && process.env.JWT_PRIVATE_KEY.length > 0) return process.env.JWT_PRIVATE_KEY
-  // If no key provided, fall back to an empty string to avoid accidental leakage of a literal
-  return ''
+}
+
+export const publicKey = loadPublicKey()
+
+// Securely load private key without hardcoded fallbacks
+const loadPrivateKey = (): string => {
+  try {
+    // Prefer a file in the repo that is not checked into source control
+    const keyFromFile = fs.readFileSync('encryptionkeys/jwt.key', 'utf8')
+    if (keyFromFile && keyFromFile.length > 0) {
+      return keyFromFile
+    }
+    throw new Error('Private key file is empty')
+  } catch (e) {
+    // Fallback to environment variable
+    if (process.env.JWT_PRIVATE_KEY && process.env.JWT_PRIVATE_KEY.length > 0) {
+      return process.env.JWT_PRIVATE_KEY
+    }
+    // Fail securely - do not use hardcoded fallback
+    throw new Error('FATAL: No valid JWT private key found. Please ensure encryptionkeys/jwt.key exists or set JWT_PRIVATE_KEY environment variable.')
+  }
 }
 
 const privateKey = loadPrivateKey()
 
-// HMAC secret should come from environment in production. Use a deterministic fallback for development/test.
-const HMAC_SECRET = process.env.HMAC_SECRET || 'dev-fallback-secret'
+// Securely load HMAC secret - require minimum length for security
+const loadHmacSecret = (): string => {
+  const secret = process.env.HMAC_SECRET
+  if (!secret) {
+    throw new Error('FATAL: HMAC_SECRET environment variable must be set. Generate a secure secret with: openssl rand -hex 32')
+  }
+  if (secret.length < 32) {
+    throw new Error('FATAL: HMAC_SECRET must be at least 32 characters long for security. Current length: ' + secret.length)
+  }
+  return secret
+}
+
+const HMAC_SECRET = loadHmacSecret()
 
 interface ResponseWithUser {
   status: string
@@ -68,11 +104,17 @@ export const cutOffPoisonNullByte = (str: string) => {
   return str
 }
 
-export const isAuthorized = () => expressJwt(({ secret: publicKey }) as any)
-export const denyAll = () => expressJwt({ secret: '' + Math.random() } as any)
+export const isAuthorized = () => expressJwt({ secret: publicKey, algorithms: ['RS256'] })
+export const denyAll = () => expressJwt({ secret: '' + Math.random(), algorithms: ['HS256'] })
 export const authorize = (user = {}) => jwt.sign(user, privateKey, { expiresIn: '6h', algorithm: 'RS256' })
 export const verify = (token: string) => token ? (jws.verify as ((token: string, secret: string) => boolean))(token, publicKey) : false
-export const decode = (token: string) => { return jws.decode(token).payload }
+export const decode = (token: string) => {
+  const decoded = jws.decode(token)
+  if (!decoded) {
+    throw new Error('Failed to decode JWT token')
+  }
+  return decoded.payload
+}
 
 export const sanitizeHtml = (html: string) => sanitizeHtmlLib(html)
 export const sanitizeLegacy = (input = '') => input.replace(/<(?:\w+)\W+?[\w]/gi, '')

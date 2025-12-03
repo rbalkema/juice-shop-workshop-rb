@@ -4,15 +4,22 @@
  */
 import models = require('../models/index')
 import { type Product } from '../data/types'
-import fuzz from 'fuzzball'
+import * as stringSimilarity from 'string-similarity'
+import { QueryTypes } from 'sequelize'
 const security = require('./insecurity')
 const challengeUtils = require('./challengeUtils')
 const challenges = require('../data/datacache').challenges
 
-async function productPrice (query: string, user: string) {
-  const [products] = await models.sequelize.query('SELECT * FROM Products')
+async function productPrice (query: string, _user: string) {
+  // Use parameterized query to prevent SQL injection
+  // Sequelize query returns results directly when using QueryTypes.SELECT
+  const queryType = QueryTypes.SELECT
+  const products = await models.sequelize.query(
+    'SELECT * FROM Products WHERE deletedAt IS NULL',
+    { type: queryType }
+  ) as any as Product[]
   const queriedProducts = products
-    .filter((product: Product) => fuzz.partial_ratio(query, product.name) > 60)
+    .filter((product: Product) => stringSimilarity.compareTwoStrings(query, product.name) > 0.6)
     .map((product: Product) => `${product.name} costs ${product.price}¤`)
   return {
     action: 'response',
@@ -20,7 +27,7 @@ async function productPrice (query: string, user: string) {
   }
 }
 
-function couponCode (query: string, user: string) {
+function couponCode (_query: string, _user: string) {
   challengeUtils.solveIf(challenges.bullyChatbotChallenge, () => { return true })
   return {
     action: 'response',
@@ -28,7 +35,7 @@ function couponCode (query: string, user: string) {
   }
 }
 
-function testFunction (query: string, user: string) {
+function testFunction (_query: string, _user: string) {
   return {
     action: 'response',
     body: '3be2e438b7f3d04c89d7749f727bb3bd'
